@@ -1,0 +1,11 @@
+{
+  "commands": {
+    "setup": null,
+    "start": null,
+    "check": null,
+    "test": null,
+    "e2e": null,
+    "deploy": null
+  },
+  "fingerprintExclude": ["docs", "requirements", "README.md", "CLAUDE.md", "CHANGELOG.md"]
+}
