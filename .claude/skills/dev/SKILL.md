@@ -21,7 +21,7 @@ argument-hint: "[要件ファイル]"
 
 | 工程 | skill | 作る役 | 承認する役 |
 |---|---|---|---|
-| requirements | dev-requirements | 進行役 (spec-reviewer が点検) | **ユーザー** |
+| requirements | dev-requirements | requirements-analyst、functional / nonfunctional / architecture-analyst | requirements-verifier、requirements-evaluator の後に **ユーザー** |
 | design | dev-design | designer、test-designer | design-approver、test-approver |
 | build | dev-build | implementer | code-approver、test-approver |
 | verify | dev-verify | - | evaluator |

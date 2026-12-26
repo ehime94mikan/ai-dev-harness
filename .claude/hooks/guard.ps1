@@ -42,7 +42,7 @@ try {
     $rel = $full.Substring($base.Length) -replace '\\', '/'
 
     # 審査する側が対象を直すと自己承認になるため、判定役には成果物とコードを編集させない
-    $judges = @('evaluator', 'spec-reviewer') + @((Get-Policy).approvals.PSObject.Properties | ForEach-Object { $_.Value })
+    $judges = @('evaluator') + @((Get-Policy).approvals.PSObject.Properties | ForEach-Object { $_.Value })
     if ($in.agent_type -and $judges -contains $in.agent_type -and -not ($in.agent_type -eq 'evaluator' -and $rel -match '^docs/work/[^/]+/evaluation\.md$')) {
         Deny "$($in.agent_type) は審査役なので編集できません。指摘を記録し、修正は担当エージェントに任せてください。"
     }

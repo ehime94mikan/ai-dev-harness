@@ -90,7 +90,7 @@ harness.ps1 <コマンド>
             $dir = Join-Path (Get-WorkRoot) $id
             [void](New-Item -ItemType Directory -Force $dir)
             Copy-Item -LiteralPath $src (Join-Path $dir 'source.md')
-            foreach ($t in 'requirements.md', 'progress.md') { Copy-Item (Join-Path $script:Root "harness/templates/$t") $dir }
+            foreach ($t in "analysis.md", "requirements.md", "progress.md") { Copy-Item (Join-Path $script:Root "harness/templates/$t") $dir }
             $state = [pscustomobject]@{
                 id = $id; title = $Title; source = $Arg1; phase = 'requirements'
                 approvals = [pscustomobject]@{}; features = [pscustomobject]@{}; verify = $null; history = @()
@@ -219,6 +219,13 @@ harness.ps1 <コマンド>
             $phase = $w.State.phase
             if ($Arg1 -eq 'human') { throw 'ユーザーの承認は、本人がチャットで「承認」と入力して行います。' }
             if (@(Get-Approvers $phase) -notcontains $Arg1) { throw "$phase 工程の承認者に $Arg1 はいません (承認者: $((Get-Approvers $phase) -join ', '))。" }
+            # 順番に審査する工程では、前の役の承認が済むまで記録させない
+            if (@((Get-Policy).sequentialApprovals) -contains $phase) {
+                $order = @(Get-Approvers $phase)
+                $before = @($order[0..[array]::IndexOf($order, $Arg1)] | Where-Object { $_ -ne $Arg1 })
+                $wait = @(Get-MissingApprovals $w $phase | Where-Object { $before -contains $_.Role } | ForEach-Object { $_.Role })
+                if ($wait.Count) { throw "先に $($wait -join ", ") の承認が必要です。" }
+            }
             if ($Command -eq 'approve') {
                 if (-not $Evidence) { throw '-Evidence に、確かめたことと根拠を書いてください。' }
                 $p = @(Get-GateProblems $w)

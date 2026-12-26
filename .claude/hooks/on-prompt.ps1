@@ -31,6 +31,11 @@ try {
         Write-Out ("[ハーネス] 完了条件を満たしていないため、承認を記録していません。ユーザーに次を伝えてください。`n" + (($problems | ForEach-Object { "- $_" }) -join "`n"))
         exit 0
     }
+    $waiting = @(Get-MissingApprovals $w $phase | Where-Object { $_.Role -ne "human" })
+    if ($waiting.Count) {
+        Write-Out "[ハーネス] AI の審査 ($(($waiting | ForEach-Object { $_.Role }) -join ", ")) が済んでいないため、承認を記録していません。審査を終えてから、所見を添えて改めて承認を求めてください。"
+        exit 0
+    }
     Add-Approval $w 'human' 'approve' ''
     Write-Out "[ハーネス] $($script:PhaseLabels[$phase]) ($phase) のユーザー承認を記録しました。/dev の手順で、次にユーザーの判断が必要になるまで止まらずに続けてください。"
 } catch { Write-Out "[ハーネス] 承認を処理できませんでした: $($_.Exception.Message)" }

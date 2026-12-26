@@ -14,11 +14,33 @@
 
 | 工程 | 作る役 | 承認する役 | 成果物 |
 |---|---|---|---|
-| 要件確認 | 進行役 (spec-reviewer が点検) | **あなた** | `requirements.md` |
+| 要件確認 | requirements-analyst、functional-analyst、nonfunctional-analyst、architecture-analyst | requirements-verifier、requirements-evaluator の後に **あなた** | `analysis.md` `requirements.md` |
 | 設計 | designer、test-designer | design-approver、test-approver | `design.md` `features.json` `test-plan.md` |
 | 実装 | implementer (機能ごとに起動) | code-approver、test-approver | コード、テスト、コミット |
 | 検証 | - | evaluator (実際に操作して判定) | `evaluation.md` |
 | 出荷 | 進行役 | release-approver | `release.md`、PR |
+
+### 要件確認の進み方
+
+```mermaid
+flowchart LR
+  S[要件ファイル] --> A[分析担当]
+  A --> F[機能要件]
+  A --> N[非機能要件]
+  A --> R[実現性と制約]
+  F --> I[分析担当が統合]
+  N --> I
+  R --> I
+  I --> Q{質問があるか}
+  Q -- あり --> U1[あなたが回答] --> V
+  Q -- なし --> V[検閲 1: 原本との照合]
+  V --> E[検閲 2: 総合評価]
+  E --> U2[あなたが承認]
+  V -. 差戻し .-> I
+  E -. 差戻し .-> I
+```
+
+小さな変更では、機能、非機能、実現性の専門担当を省きます。分担の理由と参考にした資料は `harness/requirements-basis.md` にあります。
 
 ### あなたの番が来るとき
 
@@ -58,7 +80,7 @@ macOS / Linux では PowerShell 7 を入れ、`.claude/settings.json` と `CLAUD
 |---|---|
 | `CLAUDE.md` | 毎回読まれる最小限の規則 |
 | `.claude/skills/` | `dev` (入口)、工程ごとの手順、`dev-retro` (振り返り) |
-| `.claude/agents/` | 作る役 3 つ、承認・判定する役 5 つ、要件の点検役 1 つ |
+| `.claude/agents/` | 要件の担当 4 つと検閲役 2 つ、設計以降の作る役 3 つと承認・判定する役 5 つ |
 | `.claude/hooks/` | 状態の読み込み、承認の記録、工程外の編集の拒否、次の担当の表示と自動続行 |
 | `.claude/settings.json` | 権限とフックの登録 |
 | `harness/harness.ps1` | 状態管理と完了条件の判定 |
@@ -69,7 +91,8 @@ macOS / Linux では PowerShell 7 を入れ、`.claude/settings.json` と `CLAUD
 ## 指示ではなく仕組みで守ること
 
 - 設計が承認されるまで、製品コードを編集できない。
-- 要件の承認は、ユーザーの入力からだけ記録される。
+- 要件の承認は、ユーザーの入力からだけ記録される。 2 人の検閲役が承認するまでは、「承認」と入力しても記録されない。
+- 原本の要求は、原文の引用で要件とつながる。引用が原本と違う、要件に反映されていない、出典のない要件がある場合は、審査に進めない。
 - AI の承認は、その役のエージェント本人しか記録できない。審査役は、成果物やコードを編集できない。
 - 承認後に対象の文書やコードが変わると、承認は無効になる。
 - すべての受入基準が、テストと機能に結び付いていないと設計を終えられない。

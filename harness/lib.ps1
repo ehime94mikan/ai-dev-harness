@@ -9,13 +9,14 @@ $script:PhaseLabels = @{
 }
 # 承認の対象になる成果物。ここにない工程 (build) は製品コード全体が対象
 $script:ApprovalFiles = @{
-    requirements = @('source.md', 'requirements.md')
+    requirements = @("source.md", "analysis.md", "requirements.md")
     design       = @('design.md', 'test-plan.md', 'features.json')
     release      = @('release.md')
 }
 # 成果物を編集してよい工程 (progress.md は常に編集可)
 $script:FileOwner = @{
     'requirements.md' = 'requirements'
+    "analysis.md" = "requirements"; "req-functional.md" = "requirements"; "req-nonfunctional.md" = "requirements"; "req-architecture.md" = "requirements"
     'design.md' = 'design'; 'test-plan.md' = 'design'; 'features.json' = 'design'
     'evaluation.md' = 'verify'; 'release.md' = 'release'
 }
@@ -155,6 +156,7 @@ function Get-PhaseHash($Work, [string]$Phase) {
     $sb = New-Object Text.StringBuilder
     foreach ($n in $script:ApprovalFiles[$Phase]) {
         $p = Join-Path $Work.Dir $n
+        if ($n -eq "analysis.md" -and -not (Test-Path -LiteralPath $p)) { continue }  # 導入前に始めた作業の承認を無効にしない
         $body = if (Test-Path -LiteralPath $p) { (Read-Text $p) -replace "`r`n", "`n" } else { '(none)' }
         [void]$sb.Append("== $n`n$body`n")
     }
@@ -175,6 +177,44 @@ function Test-FeaturesPassed($Work, [string]$Fingerprint) {
     }
 }
 
+# 要件の検査: 原本 (source.md) の要求が、引用のまま漏れなく要件につながっているか
+function Test-Requirements($Work) {
+    Test-Doc $Work 'analysis.md'
+    Test-Doc $Work 'requirements.md'
+    $analysis = "$(Get-DocText $Work 'analysis.md')"
+    $text = "$(Get-DocText $Work 'requirements.md')"
+    $r = Get-Requirements $Work
+
+    # 規模が標準なら、3 人の専門担当の調査が必要
+    if ($analysis -notmatch '(?m)^-[ \t]*規模[ \t]*[:：][ \t]*(小|標準)') { 'analysis.md: 「- 規模: 標準」または「- 規模: 小」を書いてください' }
+    elseif ($Matches[1] -eq '標準') { foreach ($n in 'req-functional.md', 'req-nonfunctional.md', 'req-architecture.md') { Test-Doc $Work $n } }
+
+    $squash = { param($s) $s -replace '[\s\u3000]+', '' }
+    $source = & $squash (Read-Text (Join-Path $Work.Dir 'source.md'))
+    $src = @([regex]::Matches($analysis, '(?m)^[ \t]*-[ \t]+(SRC-\d{3})[ \t]*[:：][ \t]*「(.+?)」[ \t]*(?:[(（].*)?\r?$'))
+    if (-not $src.Count) { 'analysis.md: 「- SRC-001: 「原文の引用」」形式の原本の要求がありません' }
+    foreach ($m in $src) {
+        $id = $m.Groups[1].Value
+        if (-not $source.Contains((& $squash $m.Groups[2].Value))) { "analysis.md: $id の引用が source.md にありません。原文のまま引用してください" }
+        if ($text -notmatch "$id\b") { "requirements.md: $id が反映されていません (要件の出典か、対象外の欄に書いてください)" }
+    }
+    $known = @($src | ForEach-Object { $_.Groups[1].Value }) + @(Get-Matches $text '^[ \t]*-[ \t]+(Q-\d{3})\b')
+
+    if (-not $r.Req.Count) { 'requirements.md: 「### REQ-001: 」形式の要件がありません' }
+    foreach ($q in $r.Req) {
+        $prefix = $q -replace '^REQ', 'AC'
+        if (-not @($r.Ac | Where-Object { $_ -like "$prefix-*" }).Count) { "${q}: 受入基準 ($prefix-1 など) がありません" }
+        $block = [regex]::Match($text, "(?ms)^###[ \t]+$q\b.*?(?=^##|\z)").Value
+        $line = [regex]::Match($block, '出典[ \t]*[:：][^\r\n]*').Value
+        $refs = @([regex]::Matches($line, '\b(?:SRC|Q)-\d{3}\b') | ForEach-Object { $_.Value })
+        if (-not $refs.Count) { "${q}: 出典 (SRC-001 か Q-001) がありません。原本にも回答にもない要求は、対象外の欄に提案として書いてください" }
+        foreach ($x in $refs) { if ($known -notcontains $x) { "${q}: 出典 $x が存在しません" } }
+    }
+    foreach ($c in @((Get-Policy).nonFunctionalCategories | Where-Object { $_ })) {
+        if ($text -notmatch ('(?m)^\|[ \t]*' + [regex]::Escape($c) + '[ \t]*\|')) { "requirements.md: 非機能要件の表に「$c」の行がありません (該当なしなら理由を書く)" }
+    }
+}
+
 # 現在工程の完了条件を検査し、問題点を文字列で返す。何も返さなければ合格。
 function Get-GateProblems($Work) {
     $phase = $Work.State.phase
@@ -186,13 +226,7 @@ function Get-GateProblems($Work) {
     }
     switch ($phase) {
         'requirements' {
-            Test-Doc $Work 'requirements.md'
-            $r = Get-Requirements $Work
-            if (-not $r.Req.Count) { 'requirements.md: 「### REQ-001: 」形式の要件がありません' }
-            foreach ($q in $r.Req) {
-                $prefix = $q -replace '^REQ', 'AC'
-                if (-not @($r.Ac | Where-Object { $_ -like "$prefix-*" }).Count) { "${q}: 受入基準 ($prefix-1 など) がありません" }
-            }
+            Test-Requirements $Work
         }
         'design' {
             Test-Doc $Work 'design.md'
@@ -260,6 +294,11 @@ function Get-ApprovalStatus($Work, [string]$Phase, [string]$Role, [string]$Hash)
 function Get-MissingApprovals($Work, [string]$Phase) {
     $roles = @(Get-Approvers $Phase)
     if (-not $roles.Count) { return }
+    # 終わった工程は、そのとき承認した役だけを確かめる (途中で policy.json を変えても無効にしない)
+    $a = $Work.State.approvals.$Phase
+    if ($a -and [array]::IndexOf($script:Phases, $Phase) -lt [array]::IndexOf($script:Phases, $Work.State.phase)) {
+        $roles = if ($a.hash) { @("human") } else { @($a.PSObject.Properties | ForEach-Object { $_.Name }) }
+    }
     $hash = Get-ApprovalHash $Work $Phase
     foreach ($r in $roles) {
         $s = Get-ApprovalStatus $Work $Phase $r $hash
@@ -292,7 +331,7 @@ function Get-NextAction($Work) {
     }
     if (@(Get-GateProblems $Work).Count) {
         $worker = @{
-            requirements = 'dev-requirements の手順で要件をまとめる'
+            requirements = "dev-requirements の手順で、requirements-analyst と専門担当に残りの項目を依頼する。ユーザーへの質問は AskUserQuestion で行う"
             design = 'designer と test-designer に、残りの項目を依頼する'
             build = '未実装の機能があれば implementer に 1 件依頼する。なければ harness.ps1 verify を実行する'
             verify = 'evaluator に検証を依頼する。不合格があれば reopen build で戻る'
@@ -304,9 +343,10 @@ function Get-NextAction($Work) {
     $ai = @($missing | Where-Object { $_.Role -ne 'human' })
     $rejected = @($ai | Where-Object { $_.Status -eq 'rejected' })
     if ($rejected.Count) { return & $new 'ai' ("差戻しの指摘を担当エージェントに直させる: " + (($rejected | ForEach-Object { $_.Role }) -join ', ')) }
+    if ($ai.Count -gt 1 -and @((Get-Policy).sequentialApprovals) -contains $phase) { $ai = @($ai[0]) }
     if ($ai.Count) { return & $new 'ai' ("承認の審査を依頼する: " + (($ai | ForEach-Object { $_.Role }) -join ', ')) }
     if ($missing.Count) {
-        $files = ($script:ApprovalFiles[$phase] | Where-Object { $_ -ne 'source.md' } | ForEach-Object { "docs/work/$($Work.Id)/$_" }) -join ', '
+        $files = ($script:ApprovalFiles[$phase] | Where-Object { $_ -notin "source.md", "analysis.md" } | ForEach-Object { "docs/work/$($Work.Id)/$_" }) -join ', '
         return & $new 'you' "$($script:PhaseLabels[$phase])の承認待ちです。$files を確認し、よければ「承認」と入力、直すなら修正点を入力してください。"
     }
     if ($phase -eq 'release') { return & $new 'ai' 'dev-release の「承認後」の手順で出荷し、確認後に harness.ps1 advance を実行する' }
@@ -348,6 +388,12 @@ function Get-StatusText($Work) {
     $problems = @(Get-GateProblems $Work)
     if ($problems.Count) { $lines += 'この工程の残り:'; $lines += @($problems | ForEach-Object { "  - $_" }) }
     $n = Get-NextAction $Work
+    if ($n.Who -eq "you" -and -not $s.paused) {
+        foreach ($r in @(Get-Approvers $s.phase | Where-Object { $_ -ne "human" })) {
+            $rec = Get-ApprovalRecord $Work $s.phase $r
+            if ($rec.verdict -eq "approve" -and $rec.note) { $lines += "審査の所見 ($r): $($rec.note)" }
+        }
+    }
     $who = if ($n.Who -eq 'you') { 'あなた' } else { 'AI' }
     $lines += "▶ 次の担当: $who - $($n.Text)"
     $lines -join "`n"
