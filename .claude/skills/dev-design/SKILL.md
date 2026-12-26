@@ -1,37 +1,19 @@
 ---
 name: dev-design
-description: 設計の工程。承認済みの要件から設計書、テスト仕様書、機能一覧 features.json を作る。ハーネスの現在工程が design のときに使う。
+description: 設計の工程。designer と test-designer に設計書とテスト仕様書を作らせ、design-approver と test-approver の承認を得る。ハーネスの現在工程が design のときに使う。
 ---
 
 # 設計
 
-成果物: `docs/work/<id>/` の `design.md`、`test-plan.md`、`features.json`
+成果物: `docs/work/<id>/` の `design.md`、`features.json` (designer)、`test-plan.md` (test-designer)
 
-1. 承認済みの `requirements.md`、`docs/lessons.md`、既存コードの構成と規約を読む。調査範囲が広いときは Explore サブエージェントに任せる。
-2. `design.md` を書く。既存の仕組みを優先し、要件に必要な最小の構成にする。技術的に不確かな点は、公式文書や、リポジトリの外の一時フォルダでの小さな試作で確かめる。
-3. `test-plan.md` を書く。すべての AC を 1 件以上のテストで確認する。
-4. `features.json` を書く。1 件は、1 回で実装・確認・コミットできる大きさの、利用者から見える動作にする。並び順が実装順になる。
+1. `designer` に依頼する。
+2. `test-designer` に依頼する。設計の問題を報告されたら、`designer` に直させてから続ける。
+3. `harness.ps1 gate` が OK になるまで、残りを担当エージェントに直させる。
+4. `design-approver` と `test-approver` に審査を依頼する。並行してよい。
+5. 差戻しがあれば、`design.md` と `features.json` は `designer`、`test-plan.md` は `test-designer` に直させ、両方の審査を受け直す。
+6. 承認がそろったら `docs/work/` をコミットし、`harness.ps1 advance` を実行する。
 
-```json
-{
-  "features": [
-    {
-      "id": "F-001",
-      "title": "経費を登録できる",
-      "acceptance": ["AC-001-1", "AC-001-2"],
-      "steps": [
-        "アプリを起動する",
-        "日付・金額・用途を入力して登録する",
-        "一覧に登録した内容が表示されることを確認する"
-      ]
-    }
-  ]
-}
-```
+理由に「ユーザーの判断が必要:」とある差戻しは、エージェントに直させず `pause` でユーザーに渡す。
 
-   新規プロジェクトでは、F-001 を「起動とテスト実行ができる最小の骨組み」を含む機能にする。バージョン番号の更新が必要なら、最後の機能に含める。
-5. `design.md` の検証コマンドを `harness/config.json` の `commands` に設定する。使わないものは `null` のままにする。テストは対話や監視モードにせず、失敗時に 0 以外で終わるものにする。
-6. `spec-reviewer` に設計のレビューを頼み、妥当な指摘を直す。
-7. `harness.ps1 gate` が OK になったら、ユーザーに承認を求める。技術選定、リスク、検証コマンドは必ず要約に含める。
-
-合否は `features.json` に書かない。ハーネスが `state.json` で管理する。
+承認後の `features.json` は変えられない。合否は `state.json` でハーネスが管理する。
