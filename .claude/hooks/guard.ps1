@@ -8,10 +8,24 @@ try {
 
     if ($in.tool_name -in 'Bash', 'PowerShell') {
         $cmd = "$($in.tool_input.command)"
+        # push: 出荷承認済みの作業ブランチだけ自動で許し、それ以外は人に確認する
+        if ($cmd -match '\bgit\b[^;&|\r\n]*\spush\b') {
+            $w = Get-ActiveWork
+            $own = $cmd -match '^\s*git\s+push\s+(?:-u\s+|--set-upstream\s+)?origin\s+work/[\w.-]+\s*$'
+            $ready = $w -and ($w.State.phase -eq 'done' -or ($w.State.phase -eq 'release' -and -not @(Get-MissingApprovals $w 'release').Count))
+            if (-not ($own -and $ready)) {
+                Write-Out (@{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'ask'; permissionDecisionReason = '[ハーネス] 出荷承認済みの作業ブランチ以外への push です。' } } | ConvertTo-Json -Compress -Depth 4)
+                exit 0
+            }
+        }
         $plainGit = $cmd -match '^\s*git\s' -and $cmd -notmatch '[;&|>`]|\$\('
         if ($plainGit) { exit 0 }
         if ($cmd -match 'harness\.ps1' -and $cmd -match 'feature[\s"'']+(pass|fail)\b' -and $in.agent_type -ne 'evaluator') {
             Deny '合否を記録できるのは evaluator サブエージェントだけです。/dev-verify の手順で evaluator に依頼してください。'
+        }
+        if ($cmd -match 'harness\.ps1["'']?\s+(?:-Command\s+)?["'']?(?:approve|reject)\b') {
+            $role = if ($cmd -match 'harness\.ps1["'']?\s+(?:-Command\s+)?["'']?(?:approve|reject)["'']?\s+(?:-Arg1\s+)?["'']?([\w-]+)') { $Matches[1] }
+            if (-not $role -or $in.agent_type -ne $role) { Deny "この承認を記録できるのは $role サブエージェント本人だけです。成果物を示して $role に審査を依頼してください。" }
         }
         if ($cmd -match 'on-prompt') { Deny '承認はユーザー本人がチャットで「承認」と入力して行います。' }
         if ($cmd -match 'state\.json') { Deny 'state.json は直接扱わず、harness.ps1 を使ってください (参照は status)。' }
@@ -26,6 +40,12 @@ try {
     $base = $script:Root.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     if (-not $full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { exit 0 }
     $rel = $full.Substring($base.Length) -replace '\\', '/'
+
+    # 審査する側が対象を直すと自己承認になるため、判定役には成果物とコードを編集させない
+    $judges = @('evaluator', 'spec-reviewer') + @((Get-Policy).approvals.PSObject.Properties | ForEach-Object { $_.Value })
+    if ($in.agent_type -and $judges -contains $in.agent_type -and -not ($in.agent_type -eq 'evaluator' -and $rel -match '^docs/work/[^/]+/evaluation\.md$')) {
+        Deny "$($in.agent_type) は審査役なので編集できません。指摘を記録し、修正は担当エージェントに任せてください。"
+    }
 
     if ($rel -match '^docs/work/([^/]+)/([^/]+)$') {
         $id = $Matches[1]; $name = $Matches[2]

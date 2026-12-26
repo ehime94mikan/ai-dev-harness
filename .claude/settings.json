@@ -1,25 +1,30 @@
 {
   "permissions": {
+    "defaultMode": "acceptEdits",
     "allow": [
       "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File harness/harness.ps1 *)",
       "PowerShell(powershell -NoProfile -ExecutionPolicy Bypass -File harness/harness.ps1 *)",
       "Bash(git status *)",
       "Bash(git diff *)",
       "Bash(git log *)",
+      "Bash(git show *)",
       "Bash(git add *)",
       "Bash(git commit *)",
-      "Edit(/docs/**)"
+      "Bash(git switch *)",
+      "Bash(git push -u origin work/*)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)"
     ],
     "ask": [
       "Bash(*harness.ps1 deploy*)",
       "PowerShell(*harness.ps1 deploy*)",
-      "Bash(git push *)",
-      "PowerShell(git push *)",
       "Bash(git reset --hard *)",
       "PowerShell(git reset --hard *)",
       "Bash(gh pr merge *)",
       "PowerShell(gh pr merge *)",
-      "Edit(/harness/**)",
+      "Edit(/harness/*.ps1)",
+      "Edit(/harness/policy.json)",
+      "Edit(/harness/templates/**)",
       "Edit(/.claude/**)"
     ],
     "deny": [
@@ -41,8 +46,11 @@
     "PreToolUse": [
       { "matcher": "Edit|Write|NotebookEdit|Bash|PowerShell", "hooks": [{ "type": "command", "command": "powershell", "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.ps1"], "timeout": 60 }] }
     ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "powershell", "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/on-implementer-stop.ps1"], "timeout": 600 }] }
+    ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "powershell", "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.ps1"], "timeout": 600 }] }
+      { "hooks": [{ "type": "command", "command": "powershell", "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.ps1"], "timeout": 60 }] }
     ]
   }
 }

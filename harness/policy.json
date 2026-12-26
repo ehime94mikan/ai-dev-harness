@@ -1,0 +1,11 @@
+{
+  "approvals": {
+    "requirements": ["human"],
+    "design": ["design-approver", "test-approver"],
+    "build": ["code-approver", "test-approver"],
+    "release": ["release-approver"]
+  },
+  "maxRejects": 3,
+  "autoContinue": true,
+  "fingerprintExclude": ["docs", "requirements", "README.md", "CLAUDE.md", "CHANGELOG.md"]
+}

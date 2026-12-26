@@ -5,7 +5,7 @@ description: 完了した作業を振り返り、教訓を docs/lessons.md に�
 
 # 振り返り
 
-1. `progress.md`、`evaluation.md`、`harness.ps1 list` で選んだ作業の履歴、`git log` から、手戻り、不合格、ユーザーの修正指示を拾う。
+1. `progress.md`、`evaluation.md`、`harness.ps1 status` と差戻しの理由、`git log` から、手戻り、不合格、ユーザーの修正指示を拾う。
 2. 次の作業でも役立つものだけを `docs/lessons.md` に 1 件 1〜2 行で残す。状況、起きたこと、次にすることを書く。古いもの、重複するものは消す。
 3. 繰り返し起きた問題は、適した場所での対策をユーザーに提案する。
    - 必ず守らせたいこと → フック、または `harness.ps1` のゲート

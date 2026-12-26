@@ -7,7 +7,7 @@ $script:Phases = @('requirements', 'design', 'build', 'verify', 'release', 'done
 $script:PhaseLabels = @{
     requirements = '要件確認'; design = '設計'; build = '実装'; verify = '検証'; release = '出荷'; done = '完了'
 }
-# 人の承認が必要な工程と、承認対象の成果物
+# 承認の対象になる成果物。ここにない工程 (build) は製品コード全体が対象
 $script:ApprovalFiles = @{
     requirements = @('source.md', 'requirements.md')
     design       = @('design.md', 'test-plan.md', 'features.json')
@@ -47,6 +47,7 @@ function Invoke-Git([string[]]$GitArgs) {
     & git -C $script:Root -c core.quotepath=off @GitArgs 2>$null
 }
 function Get-Config { Read-Text (Join-Path $script:Root 'harness/config.json') | ConvertFrom-Json }
+function Get-Policy { Read-Text (Join-Path $script:Root "harness/policy.json") | ConvertFrom-Json }
 
 # 製品コード全体の指紋。検証後にコードが変わったことを検出するために使う。
 function Get-Fingerprint {
@@ -57,7 +58,7 @@ function Get-Fingerprint {
     try {
         $env:GIT_INDEX_FILE = $index
         $pathspec = @('add', '-A', '--', '.')
-        foreach ($p in @((Get-Config).fingerprintExclude)) { $pathspec += ":(exclude)$p" }
+        foreach ($p in @((Get-Policy).fingerprintExclude)) { $pathspec += ":(exclude)$p" }
         [void](Invoke-Git $pathspec)
         if ($LASTEXITCODE -ne 0) { throw 'コードの指紋を計算できません (git add が失敗)。' }
         $tree = Invoke-Git @('write-tree')
@@ -66,6 +67,17 @@ function Get-Fingerprint {
     } finally {
         $env:GIT_INDEX_FILE = $saved
         Remove-Item $index, "$index.lock" -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 審査役が並行して記録しても上書きし合わないようにする。解放はプロセスの終了に任せる。
+function Enter-Lock {
+    $dir = Join-Path $script:Root '.harness'
+    if (-not (Test-Path $dir)) { [void](New-Item -ItemType Directory $dir) }
+    $until = (Get-Date).AddSeconds(30)
+    while ($true) {
+        try { $script:Lock = [IO.File]::Open((Join-Path $dir 'lock'), 'OpenOrCreate', 'ReadWrite', 'None'); return }
+        catch [IO.IOException] { if ((Get-Date) -gt $until) { throw '他のハーネスのコマンドが終わりません。少し待って再実行してください。' }; Start-Sleep -Milliseconds 100 }
     }
 }
 
@@ -149,14 +161,6 @@ function Get-PhaseHash($Work, [string]$Phase) {
     $sha = [Security.Cryptography.SHA256]::Create()
     -join ($sha.ComputeHash($script:Utf8.GetBytes($sb.ToString())) | ForEach-Object { $_.ToString('x2') })
 }
-# none / stale / valid
-function Get-ApprovalStatus($Work, [string]$Phase) {
-    $a = $Work.State.approvals.$Phase
-    if (-not $a) { return 'none' }
-    if ($a.hash -ne (Get-PhaseHash $Work $Phase)) { return 'stale' }
-    'valid'
-}
-
 function Test-VerifyCurrent($Work, [string]$Fingerprint) {
     $v = $Work.State.verify
     if (-not $v) { '自動検証が未実行です (harness.ps1 verify)' }
@@ -176,9 +180,9 @@ function Get-GateProblems($Work) {
     $phase = $Work.State.phase
     $idx = [array]::IndexOf($script:Phases, $phase)
     foreach ($p in $script:Phases[0..$idx]) {
-        if ($p -eq $phase -or -not $script:ApprovalFiles.ContainsKey($p)) { continue }
-        $s = Get-ApprovalStatus $Work $p
-        if ($s -ne 'valid') { "$($script:PhaseLabels[$p])の承認が無効です ($s)。harness.ps1 reopen $p で戻り、再承認を受けてください" }
+        if ($p -eq $phase) { continue }
+        $m = @(Get-MissingApprovals $Work $p)
+        if ($m.Count) { "$($script:PhaseLabels[$p])の承認が無効です ($(($m | ForEach-Object { $_.Role }) -join ", "))。harness.ps1 reopen $p で戻り、審査を受け直してください" }
     }
     switch ($phase) {
         'requirements' {
@@ -234,23 +238,102 @@ function Get-GateProblems($Work) {
     }
 }
 
-# 承認の記録。人の発言を受け取る on-prompt フックからだけ呼ぶ。
-function Add-Approval($Work) {
+# ---------- 承認 ----------
+# 誰の承認が必要かは policy.json で決める。human はユーザー本人、それ以外はサブエージェント名。
+function Get-Approvers([string]$Phase) { @((Get-Policy).approvals.$Phase | Where-Object { $_ }) }
+function Get-ApprovalHash($Work, [string]$Phase) {
+    if ($script:ApprovalFiles.ContainsKey($Phase)) { Get-PhaseHash $Work $Phase } else { Get-Fingerprint }
+}
+function Get-ApprovalRecord($Work, [string]$Phase, [string]$Role) {
+    $a = $Work.State.approvals.$Phase
+    if ($a.hash) { return $a }  # 旧形式 (工程ごとに 1 件) の承認も有効とする
+    $a.$Role
+}
+# none (未) / stale (対象が変わった) / rejected (差戻し) / valid (済)
+function Get-ApprovalStatus($Work, [string]$Phase, [string]$Role, [string]$Hash) {
+    $r = Get-ApprovalRecord $Work $Phase $Role
+    if (-not $r) { return 'none' }
+    if ($r.hash -ne $Hash) { return 'stale' }
+    if ($r.verdict -eq 'reject') { return 'rejected' }
+    'valid'
+}
+function Get-MissingApprovals($Work, [string]$Phase) {
+    $roles = @(Get-Approvers $Phase)
+    if (-not $roles.Count) { return }
+    $hash = Get-ApprovalHash $Work $Phase
+    foreach ($r in $roles) {
+        $s = Get-ApprovalStatus $Work $Phase $r $hash
+        if ($s -ne 'valid') { [pscustomobject]@{ Role = $r; Status = $s } }
+    }
+}
+function Add-Approval($Work, [string]$Role, [string]$Verdict, [string]$Text) {
     $phase = $Work.State.phase
-    $by = "$(Invoke-Git @('config', 'user.name'))"
-    if (-not $by) { $by = [Environment]::UserName }
-    Set-Prop $Work.State.approvals $phase ([pscustomobject]@{ hash = (Get-PhaseHash $Work $phase); at = Get-Now; by = $by })
-    Save-Work $Work "approve $phase"
+    $a = $Work.State.approvals.$phase
+    if (-not $a -or $a.hash) { $a = [pscustomobject]@{}; Set-Prop $Work.State.approvals $phase $a }
+    $by = $Role
+    if ($Role -eq 'human') { $by = "$(Invoke-Git @('config', 'user.name'))"; if (-not $by) { $by = [Environment]::UserName } }
+    Set-Prop $a $Role ([pscustomobject]@{ verdict = $Verdict; hash = (Get-ApprovalHash $Work $phase); at = Get-Now; by = $by; note = $Text })
+    if ($Verdict -eq 'reject') {
+        if (-not $Work.State.rejects) { Set-Prop $Work.State 'rejects' ([pscustomobject]@{}) }
+        Set-Prop $Work.State.rejects $phase (1 + [int]$Work.State.rejects.$phase)
+    }
+    Save-Work $Work "$Verdict $phase by $Role"
+}
+
+# 次に動くのは誰か。Who は you (ユーザー) / ai / none。
+function Get-NextAction($Work) {
+    $s = $Work.State; $phase = $s.phase
+    $new = { param($who, $text) [pscustomobject]@{ Who = $who; Text = $text } }
+    if ($phase -eq 'done') { return & $new 'none' '完了しています。' }
+    if ($s.paused) { return & $new 'you' "判断が必要です: $($s.paused)" }
+    $max = [int](Get-Policy).maxRejects
+    if ($max -and [int]$s.rejects.$phase -ge $max) {
+        return & $new 'you' "$($script:PhaseLabels[$phase])が $max 回差し戻されました。進め方を指示してください。"
+    }
+    if (@(Get-GateProblems $Work).Count) {
+        $worker = @{
+            requirements = 'dev-requirements の手順で要件をまとめる'
+            design = 'designer と test-designer に、残りの項目を依頼する'
+            build = '未実装の機能があれば implementer に 1 件依頼する。なければ harness.ps1 verify を実行する'
+            verify = 'evaluator に検証を依頼する。不合格があれば reopen build で戻る'
+            release = 'dev-release の手順で release.md をまとめる'
+        }[$phase]
+        return & $new 'ai' $worker
+    }
+    $missing = @(Get-MissingApprovals $Work $phase)
+    $ai = @($missing | Where-Object { $_.Role -ne 'human' })
+    $rejected = @($ai | Where-Object { $_.Status -eq 'rejected' })
+    if ($rejected.Count) { return & $new 'ai' ("差戻しの指摘を担当エージェントに直させる: " + (($rejected | ForEach-Object { $_.Role }) -join ', ')) }
+    if ($ai.Count) { return & $new 'ai' ("承認の審査を依頼する: " + (($ai | ForEach-Object { $_.Role }) -join ', ')) }
+    if ($missing.Count) {
+        $files = ($script:ApprovalFiles[$phase] | Where-Object { $_ -ne 'source.md' } | ForEach-Object { "docs/work/$($Work.Id)/$_" }) -join ', '
+        return & $new 'you' "$($script:PhaseLabels[$phase])の承認待ちです。$files を確認し、よければ「承認」と入力、直すなら修正点を入力してください。"
+    }
+    if ($phase -eq 'release') { return & $new 'ai' 'dev-release の「承認後」の手順で出荷し、確認後に harness.ps1 advance を実行する' }
+    & $new 'ai' 'harness.ps1 advance で次の工程へ進む'
 }
 
 function Get-StatusText($Work) {
     $s = $Work.State
     $lines = @("作業: $($Work.Id)  「$($s.title)」", "場所: docs/work/$($Work.Id)/", "工程: $($s.phase) ($($script:PhaseLabels[$s.phase]))")
     if ($s.phase -eq 'done') { return ($lines -join "`n") }
-    $ap = foreach ($p in $script:Phases) {
-        if ($script:ApprovalFiles.ContainsKey($p)) { "$($script:PhaseLabels[$p])=$(Get-ApprovalStatus $Work $p)" }
+    $words = @{ none = '未'; stale = '要再審査'; rejected = '差戻し'; valid = '済' }
+    $now = [array]::IndexOf($script:Phases, $s.phase)
+    $lines += '承認:'
+    foreach ($p in $script:Phases) {
+        $roles = @(Get-Approvers $p)
+        if (-not $roles.Count) { continue }
+        $hash = if ([array]::IndexOf($script:Phases, $p) -le $now) { Get-ApprovalHash $Work $p } else { '' }
+        $parts = foreach ($r in $roles) {
+            $name = if ($r -eq 'human') { 'あなた' } else { $r }
+            $st = if ($hash) { Get-ApprovalStatus $Work $p $r $hash } else { 'none' }
+            "$name=$($words[$st])"
+            if ($st -eq 'rejected') { $notes += @("  差戻し ($r): $((Get-ApprovalRecord $Work $p $r).note)") }
+        }
+        $lines += "  $($script:PhaseLabels[$p]): $($parts -join ', ')"
     }
-    $lines += '承認: ' + ($ap -join ', ')
+    if ($s.reopenReason) { $lines += "戻った理由: $($s.reopenReason) (まだなら担当エージェントに直させてから審査へ)" }
+    if ($notes) { $lines += $notes }
     try { $fs = @(Get-Features $Work) } catch { $fs = @() }
     if ($fs.Count -and $s.phase -ne 'requirements') {
         $lines += '機能:'
@@ -263,13 +346,9 @@ function Get-StatusText($Work) {
         }
     }
     $problems = @(Get-GateProblems $Work)
-    if ($problems.Count) {
-        $lines += 'この工程の残り:'
-        $lines += @($problems | ForEach-Object { "  - $_" })
-    } elseif ($script:ApprovalFiles.ContainsKey($s.phase) -and (Get-ApprovalStatus $Work $s.phase) -ne 'valid') {
-        $lines += '完了条件を満たしています。ユーザーの「承認」待ちです。'
-    } else {
-        $lines += '完了条件を満たしています。harness.ps1 advance で次へ進めます。'
-    }
+    if ($problems.Count) { $lines += 'この工程の残り:'; $lines += @($problems | ForEach-Object { "  - $_" }) }
+    $n = Get-NextAction $Work
+    $who = if ($n.Who -eq 'you') { 'あなた' } else { 'AI' }
+    $lines += "▶ 次の担当: $who - $($n.Text)"
     $lines -join "`n"
 }

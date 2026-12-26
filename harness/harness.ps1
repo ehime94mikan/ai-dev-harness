@@ -27,6 +27,7 @@ function Invoke-Step([string]$Name, [string]$CommandLine) {
 }
 
 try {
+    if ($Command -in "start", "advance", "reopen", "feature", "approve", "reject", "pause", "resume") { Enter-Lock }
     switch ($Command) {
         'help' {
             Write-Out @'
@@ -42,8 +43,12 @@ harness.ps1 <コマンド>
   feature built <id>              実装済みにする
   feature pass <id> -Evidence x   合格にする (evaluator 専用)
   feature fail <id> -Note x       不合格にする (evaluator 専用)
+  approve <役割> -Evidence x       承認する (その役割のサブエージェント専用)
+  reject <役割> -Note x            差し戻す (同上)
+  pause -Note <決めてほしいこと>   ユーザーの判断待ちにする (次の発言で解除)
+  resume                          判断待ちを解除
   deploy                          出荷承認後に commands.deploy を実行
-承認はコマンドではなく、ユーザーがチャットで「承認」と入力して行う。
+ユーザーの承認はコマンドではなく、チャットで「承認」と入力して行う。承認者の割当ては harness/policy.json。
 '@
         }
         'doctor' {
@@ -58,6 +63,10 @@ harness.ps1 <コマンド>
             }
             [void](Read-Text (Join-Path $script:Root '.claude/settings.json') | ConvertFrom-Json)
             Write-Out 'OK   .claude/settings.json'
+            foreach ($r in @((Get-Policy).approvals.PSObject.Properties | ForEach-Object { $_.Value } | Sort-Object -Unique)) {
+                if ($r -ne "human" -and -not (Test-Path (Join-Path $script:Root ".claude/agents/$r.md"))) { Write-Out "NG   承認者 $r のエージェント定義がありません"; $bad++ }
+            }
+            Write-Out "OK   harness/policy.json"
             $c = (Get-Config).commands
             foreach ($n in 'setup', 'start', 'check', 'test', 'e2e', 'deploy') {
                 if ($c.$n) { Write-Out "OK   commands.$n = $($c.$n)" } else { Write-Out "情報 commands.$n は未設定" }
@@ -122,12 +131,10 @@ harness.ps1 <コマンド>
             if ($phase -eq 'done') { throw 'この作業は完了しています。' }
             $p = @(Get-GateProblems $w)
             if ($p.Count) { throw ("完了条件を満たしていません。`n" + (($p | ForEach-Object { "- $_" }) -join "`n")) }
-            if ($script:ApprovalFiles.ContainsKey($phase)) {
-                $s = Get-ApprovalStatus $w $phase
-                if ($s -eq 'none') { throw 'ユーザーの承認がありません。成果物を提示し、「承認」と入力してもらってください。' }
-                if ($s -eq 'stale') { throw '承認後に成果物が変わっています。変更点を提示し、もう一度承認を受けてください。' }
-            }
+            $m = @(Get-MissingApprovals $w $phase)
+            if ($m.Count) { throw ("承認がそろっていません: " + (($m | ForEach-Object { "$($_.Role) ($($_.Status))" }) -join ", ")) }
             $next = $script:Phases[[array]::IndexOf($script:Phases, $phase) + 1]
+            Set-Prop $w.State "reopenReason" $null
             $w.State.phase = $next
             $templates = @{ design = @('design.md', 'test-plan.md', 'features.json'); verify = @('evaluation.md'); release = @('release.md') }[$next]
             foreach ($t in $templates) {
@@ -144,12 +151,17 @@ harness.ps1 <コマンド>
             if ($w.State.phase -eq 'done') { throw '完了した作業は戻せません。変更は新しい要件として start してください。' }
             if (-not $Note) { throw '-Note で理由を指定してください。' }
             foreach ($p in $script:Phases[$to..$now]) { $w.State.approvals.PSObject.Properties.Remove($p) }
+            if ($w.State.rejects) { foreach ($p in $script:Phases[($to + 1)..$now]) { $w.State.rejects.PSObject.Properties.Remove($p) } }
             if ($to -lt 2) {
                 # 要件・設計が変わるので、実装済み / 合格の記録はすべて無効
                 $w.State.features = [pscustomobject]@{}; $w.State.verify = $null
             } else {
                 foreach ($f in $w.State.features.PSObject.Properties) { Set-Prop $f.Value 'passes' $false }
             }
+            # 同じ工程への手戻りも差戻しとして数え、繰り返すときはユーザーの判断を仰ぐ
+            if (-not $w.State.rejects) { Set-Prop $w.State "rejects" ([pscustomobject]@{}) }
+            Set-Prop $w.State.rejects $Arg1 (1 + [int]$w.State.rejects.$Arg1)
+            Set-Prop $w.State "reopenReason" $Note
             $w.State.phase = $Arg1
             Save-Work $w "reopen $Arg1 : $Note"
             Write-Out (Get-StatusText $w)
@@ -167,6 +179,8 @@ harness.ps1 <コマンド>
             }
             $after = Get-Fingerprint
             if ($before -ne $after) { Write-Out '注意: 検証コマンドがファイルを変更しました。生成物なら .gitignore に追加し、整形なら内容を確認して再実行してください。'; $ok = $false }
+            Enter-Lock
+            $w = Get-Work $w.Id  # 実行中に他の記録が入っていても消さない
             $w.State.verify = [pscustomobject]@{ ok = $ok; fingerprint = $after; at = Get-Now }
             Save-Work $w "verify $(if ($ok) { 'ok' } else { 'ng' })"
             if (-not $ok) { throw '自動検証に失敗しました。' }
@@ -199,12 +213,42 @@ harness.ps1 <コマンド>
             Save-Work $w "feature $Arg1 $Arg2"
             Write-Out "$Arg2 : $Arg1 を記録しました。"
         }
+        { $_ -in 'approve', 'reject' } {
+            # 役割名と実行者の一致は .claude/hooks/guard.ps1 が確かめる
+            $w = Get-RequiredWork
+            $phase = $w.State.phase
+            if ($Arg1 -eq 'human') { throw 'ユーザーの承認は、本人がチャットで「承認」と入力して行います。' }
+            if (@(Get-Approvers $phase) -notcontains $Arg1) { throw "$phase 工程の承認者に $Arg1 はいません (承認者: $((Get-Approvers $phase) -join ', '))。" }
+            if ($Command -eq 'approve') {
+                if (-not $Evidence) { throw '-Evidence に、確かめたことと根拠を書いてください。' }
+                $p = @(Get-GateProblems $w)
+                if ($p.Count) { throw ("完了条件を満たしていないため承認できません。`n" + (($p | ForEach-Object { "- $_" }) -join "`n")) }
+                Add-Approval $w $Arg1 'approve' $Evidence
+            } else {
+                if (-not $Note) { throw '-Note に、該当箇所、問題、直し方を書いてください。' }
+                Add-Approval $w $Arg1 'reject' $Note
+            }
+            Write-Out (Get-StatusText $w)
+        }
+        'pause' {
+            $w = Get-RequiredWork
+            if (-not $Note) { throw '-Note に、ユーザーに決めてほしいことを書いてください。' }
+            Set-Prop $w.State 'paused' $Note
+            Save-Work $w "pause : $Note"
+            Write-Out (Get-StatusText $w)
+        }
+        'resume' {
+            $w = Get-RequiredWork
+            Set-Prop $w.State 'paused' $null
+            Save-Work $w 'resume'
+            Write-Out (Get-StatusText $w)
+        }
         'deploy' {
             $w = Get-RequiredWork
             if ($w.State.phase -ne 'release') { throw 'deploy は release 工程でだけ使えます。' }
             $p = @(Get-GateProblems $w)
             if ($p.Count) { throw ("出荷条件を満たしていません。`n" + (($p | ForEach-Object { "- $_" }) -join "`n")) }
-            if ((Get-ApprovalStatus $w 'release') -ne 'valid') { throw '出荷の承認がありません。' }
+            if (@(Get-MissingApprovals $w "release").Count) { throw '出荷の承認がありません。' }
             $cmd = (Get-Config).commands.deploy
             if (-not $cmd) { throw 'commands.deploy が未設定です。release.md の手順に従って出荷してください。' }
             Invoke-Step 'deploy' $cmd
